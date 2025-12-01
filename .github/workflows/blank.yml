@@ -1,0 +1,73 @@
+name: BugGen CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  test-buggen:
+    runs-on: ubuntu-latest
+
+    env:
+      # Use a smaller sample size in CI so it doesn't take too long
+      MAX_SAMPLES: "512"
+
+    steps:
+      # 1) Checkout code from your repo
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2) Set up Python
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      # 3) Install Python dependencies
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch transformers datasets accelerate fastapi uvicorn
+
+      # 4) (Optional) If you have a requirements.txt, install from it
+      # - name: Install from requirements.txt
+      #   run: |
+      #     pip install -r requirements.txt
+
+      # 5) Run a small smoke test for your model code
+      #    Change this to your actual script name.
+      - name: Run BugGen smoke test
+        run: |
+          python - << "EOF"
+          import os
+          import torch
+          from transformers import AutoTokenizer, EncoderDecoderModel
+
+          # Simple check: can we load a base model & tokenize?
+          MODEL_NAME = "bert-base-uncased"
+          print("PyTorch version:", torch.__version__)
+          print("CUDA available:", torch.cuda.is_available())
+
+          tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+          model = EncoderDecoderModel.from_encoder_decoder_pretrained(
+              MODEL_NAME,
+              MODEL_NAME,
+          )
+
+          # Tiny forward pass with dummy text
+          text = "When clicking the login button, the app crashes with 500 error."
+          enc = tokenizer(
+              text,
+              return_tensors="pt",
+              truncation=True,
+              max_length=32,
+          )
+          outputs = model(
+              input_ids=enc["input_ids"],
+              attention_mask=enc["attention_mask"],
+          )
+          print("Forward pass OK, logits shape:", outputs.logits.shape)
+          print("Smoke test finished successfully.")
+          EOF
