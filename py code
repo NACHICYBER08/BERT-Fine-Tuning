@@ -1,0 +1,239 @@
+#-------------MAIN CODING USING GOOGLE COLAB--------------#
+
+# Install NLP + training libraries
+!pip install -q transformers datasets accelerate
+!pip uninstall -y wandb
+
+# Import dataset loading utilities
+from datasets import load_dataset, Dataset
+
+# Import libraries and check GPU/CPU availability
+import torch
+from datasets import load_dataset
+from transformers import (
+    AutoTokenizer,
+    EncoderDecoderModel,
+    Seq2SeqTrainer,
+    Seq2SeqTrainingArguments,
+    DataCollatorForSeq2Seq,
+)
+
+print("Torch:", torch.__version__)
+import transformers
+print("Transformers:", transformers.__version__)
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+print("Device:", device)
+
+# Load GitHub issues dataset and view one sample
+dataset = load_dataset("sharjeelyunus/github-issues-dataset")
+print(dataset)
+print(dataset["train"][0])
+
+# Format dataset rows and create training/validation splits
+def format_example(example):
+    title = example["title"] or ""
+    body = example["body"] or ""
+
+    input_text = body
+    target_text = f"[TITLE] {title} [DESC] {body}"
+
+    return {"input_text": input_text, "target_text": target_text}
+
+dataset_formatted = dataset["train"].map(format_example)
+
+MAX_SAMPLES = 50000
+if len(dataset_formatted) > MAX_SAMPLES:
+    dataset_small = dataset_formatted.select(range(MAX_SAMPLES))
+else:
+    dataset_small = dataset_formatted
+
+dataset_split = dataset_small.train_test_split(test_size=0.1, seed=42)
+train_dataset = dataset_split["train"]
+valid_dataset = dataset_split["test"]
+
+print("Train rows:", len(train_dataset))
+print("Valid rows:", len(valid_dataset))
+print("Columns:", train_dataset.column_names)
+
+# Load BERT encoder-decoder model and set special token configurations
+MODEL_NAME = "bert-base-uncased"
+
+tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+
+model = EncoderDecoderModel.from_encoder_decoder_pretrained(
+    MODEL_NAME,
+    MODEL_NAME,
+)
+
+model.config.decoder_start_token_id = tokenizer.cls_token_id
+model.config.bos_token_id = tokenizer.cls_token_id
+model.config.pad_token_id = tokenizer.pad_token_id
+model.config.eos_token_id = tokenizer.sep_token_id
+model.config.vocab_size = model.config.encoder.vocab_size
+
+model.to(device)
+print("Model loaded on:", device)
+
+# Format, limit, split, and tokenize dataset for training
+MAX_SAMPLES = 30000
+MAX_INPUT_LEN = 256
+MAX_TARGET_LEN = 128
+
+print("Formatting GitHub issues dataset...")
+
+def format_example(example):
+    title = example["title"] or ""
+    body = example["body"] or ""
+
+    input_text = body
+    target_text = f"[TITLE] {title} [DESC] {body}"
+
+    return {"input_text": input_text, "target_text": target_text}
+
+formatted = dataset["train"].map(format_example)
+print("Formatted columns:", formatted.column_names)
+
+if len(formatted) > MAX_SAMPLES:
+    formatted_small = formatted.select(range(MAX_SAMPLES))
+else:
+    formatted_small = formatted
+
+print("Using samples:", len(formatted_small))
+
+split = formatted_small.train_test_split(test_size=0.1, seed=42)
+train_dataset = split["train"]
+valid_dataset = split["test"]
+
+print("Train rows:", len(train_dataset))
+print("Valid rows:", len(valid_dataset))
+
+def tokenize_fn(batch):
+    model_inputs = tokenizer(
+        batch["input_text"],
+        padding="max_length",
+        truncation=True,
+        max_length=MAX_INPUT_LEN,
+    )
+
+    with tokenizer.as_target_tokenizer():
+        labels = tokenizer(
+            batch["target_text"],
+            padding="max_length",
+            truncation=True,
+            max_length=MAX_TARGET_LEN,
+        )["input_ids"]
+
+    model_inputs["labels"] = labels
+    return model_inputs
+
+print("Tokenizing train set...")
+train_tokenized = train_dataset.map(
+    tokenize_fn,
+    batched=True,
+    remove_columns=train_dataset.column_names,
+)
+
+print("Tokenizing valid set...")
+valid_tokenized = valid_dataset.map(
+    tokenize_fn,
+    batched=True,
+    remove_columns=valid_dataset.column_names,
+)
+
+print("Tokenized keys:", train_tokenized[0].keys())
+print("Input length:", len(train_tokenized[0]["input_ids"]))
+print("Label length:", len(train_tokenized[0]["labels"]))
+
+# Configure training settings and create trainer object
+from transformers import Seq2SeqTrainingArguments, Seq2SeqTrainer, DataCollatorForSeq2Seq
+import torch
+
+training_args = Seq2SeqTrainingArguments(
+    output_dir="./bert-buggen-large",
+    do_train=True,
+    do_eval=True,
+    per_device_train_batch_size=4,
+    per_device_eval_batch_size=4,
+    gradient_accumulation_steps=4,
+    num_train_epochs=1,
+    learning_rate=5e-5,
+    logging_dir="./bert-buggen-large/logs",
+    logging_steps=200,
+    fp16=torch.cuda.is_available(),
+    save_total_limit=2,
+    report_to="none",
+)
+
+data_collator = DataCollatorForSeq2Seq(tokenizer, model=model)
+
+trainer = Seq2SeqTrainer(
+    model=model,
+    args=training_args,
+    train_dataset=train_tokenized,
+    eval_dataset=valid_tokenized,
+    tokenizer=tokenizer,
+    data_collator=data_collator,
+)
+
+trainer.train()
+
+# Save final fine-tuned model and tokenizer
+save_path = "./bert-buggen-large-final"
+
+trainer.save_model(save_path)
+tokenizer.save_pretrained(save_path)
+
+print("Saved to:", save_path)
+
+# Load fine-tuned model and generate bug titles/descriptions
+from transformers import EncoderDecoderModel, AutoTokenizer
+import torch
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+print("Device:", device)
+
+model = EncoderDecoderModel.from_pretrained("./bert-buggen-large-final").to(device)
+tokenizer = AutoTokenizer.from_pretrained("./bert-buggen-large-final")
+
+model.config.decoder_start_token_id = tokenizer.cls_token_id
+model.config.bos_token_id = tokenizer.cls_token_id
+model.config.pad_token_id = tokenizer.pad_token_id
+model.config.eos_token_id = tokenizer.sep_token_id
+
+print("decoder_start_token_id:", model.config.decoder_start_token_id)
+print("bos_token_id:", model.config.bos_token_id)
+print("pad_token_id:", model.config.pad_token_id)
+print("eos_token_id:", model.config.eos_token_id)
+
+def generate_bug(long_text: str):
+    enc = tokenizer(
+        long_text,
+        return_tensors="pt",
+        truncation=True,
+        max_length=256,
+    )
+    enc = {k: v.to(device) for k, v in enc.items()}
+
+    gen_ids = model.generate(
+        enc["input_ids"],
+        attention_mask=enc["attention_mask"],
+        max_length=128,
+        num_beams=4,
+        no_repeat_ngram_size=3,
+        decoder_start_token_id=model.config.decoder_start_token_id,
+        bos_token_id=model.config.bos_token_id,
+        eos_token_id=model.config.eos_token_id,
+        pad_token_id=model.config.pad_token_id,
+    )
+
+    return tokenizer.decode(gen_ids[0], skip_special_tokens=True)
+
+test_text = """
+When clicking the login button, the page throws a 500 Internal Server Error.
+This only happens when the user has more than 1000 records in the database.
+"""
+
+print("MODEL OUTPUT:\n", generate_bug(test_text))
+
+
